@@ -55,7 +55,7 @@ main{display:flex;flex-direction:column;gap:6px}#worlds button[aria-pressed="tru
 <div class="row" id="send">Отправить: <button data-to="heaven">В Рай</button><button data-to="hell">В Ад</button><button data-to="town">В город</button></div>
 <div class="row"><button id="desel">Снять выбор</button><button id="look">Другой вид</button><button id="del">Убрать фишку</button></div></section>
 <section><h2>Выберите персонажа</h2><div class="row"><input id="who" placeholder="Ваше имя" maxlength="16" aria-label="Ваше имя"></div><div id="heroes" class="pick"></div>
-<p class="hint">Впишите своё имя, потом нажмите на персонажа. Повторный выбор меняет вашу фишку.</p></section>
+<p class="hint">Впишите своё имя, потом нажмите на персонажа. У игрока одна фишка, повторный выбор меняет её. Ведущий добавляет новую каждым нажатием.</p></section>
 <section id="spawn" hidden><h2>Монстры</h2><div id="mobs" class="pick scroll"></div><h2>Жители</h2><div id="npcs" class="pick scroll"></div>
 <p class="hint">Нажмите на модельку, и она появится в середине видимой части карты.</p></section>
 <section><h2>Кубики</h2>
@@ -96,10 +96,10 @@ function spot(){const v=$('view').getBoundingClientRect(),r=board.getBoundingCli
  return{x:clamp((v.left+v.width/2-r.left)/r.width+j()),y:clamp((v.top+v.height/2-r.top)/r.height+j())}}
 const mineKey=()=>KEY+'-hero-'+room;
 function chooseHero(k){
- let id;try{id=localStorage.getItem(mineKey())}catch(e){}
+ let id;if(!isHost)try{id=localStorage.getItem(mineKey())}catch(e){}
  const name=$('who').value.trim().slice(0,16)||SP[k].n, old=tokens[id];
  if(old){Object.assign(old,{sprite:k,v:0,name})}
- else{id=uid();tokens[id]={name,sprite:k,v:0,kind:'hero',map:shown,color:'#2f6db5',hp:SP[k].hp,max:SP[k].hp,...spot()};try{localStorage.setItem(mineKey(),id)}catch(e){}}
+ else{id=uid();const n=Object.values(tokens).filter(t=>t.name===name||t.name.startsWith(name+' ')).length;tokens[id]={name:n?name+' '+(n+1):name,sprite:k,v:0,kind:'hero',map:shown,color:'#2f6db5',hp:SP[k].hp,max:SP[k].hp,...spot()};try{localStorage.setItem(mineKey(),id)}catch(e){}}
  put(id)}
 function spawnMob(k){
  const s=SP[k], same=Object.values(tokens).filter(t=>t.sprite===k).length, id=uid();
