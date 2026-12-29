@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>*{box-sizing:border-box}body{margin:0}[hidden]{display:none!important}</style>
+<title>Гримстоун: игровой стол</title>
+<meta name="claude:search" content="Виртуальный стол для настольной ролевой игры в духе D&D по карте города Гримстоун. Игроки добавляют фишки, двигают их мышью или нажатием на телефоне, бросают кубики и следят за здоровьем.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alegreya:wght@700&family=Alegreya+Sans:wght@400;700&display=swap">
+<style>
+/* map first, controls in a side column (below on phones); one sepia-night look */
+:root{color-scheme:dark;--bg:#1d1a17;--panel:#2a2520;--line:#4a4137;--fg:#eee3cc;--mute:#b3a58b;--accent:#d7a94b;--bad:#e0705c}
+body{background:var(--bg);color:var(--fg);font:15px/1.4 "Alegreya Sans",system-ui,sans-serif}
+.wrap{padding-block:12px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px}
+h1,h2{font-family:Alegreya,Georgia,serif;margin:0}h1{font-size:24px}h2{font-size:17px}
+header{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between}
+#status{color:var(--mute)}#status.bad{color:var(--bad)}
+main,aside{min-width:0}aside{display:flex;flex-direction:column;gap:18px}section{display:flex;flex-direction:column;gap:8px}
+#view{overflow:auto;max-height:80vh;border:1px solid var(--line);border-radius:6px}
+#board{position:relative;width:100%;user-select:none;-webkit-user-select:none}
+#board img{display:block;width:100%;max-width:100%;pointer-events:none}
+.tok{position:absolute;transform:translate(-50%,-50%);width:max(30px,3.4%);aspect-ratio:1;border-radius:50%;border:2px solid #fff;padding:0;display:grid;place-items:center;font:700 14px "Alegreya Sans",sans-serif;color:#fff;text-shadow:0 1px 2px #000;box-shadow:0 2px 6px #000b;cursor:grab;touch-action:none}
+.tok.foe{border-radius:6px;border-color:#111}.tok.sel{outline:3px solid var(--accent);outline-offset:2px;z-index:3}
+.tok span{position:absolute;top:100%;margin-top:2px;background:#000c;border-radius:3px;padding:0 4px;font-size:11px;white-space:nowrap;pointer-events:none}
+.tok.down{filter:grayscale(1) brightness(.6)}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+button,input,select{font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:7px 10px}
+button{cursor:pointer}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent)}
+input{min-width:0;flex:1}#dice button{flex:1;font-weight:700}
+.hint{color:var(--mute);font-size:13px;margin:0}
+#log{list-style:none;margin:0;padding:0;max-height:220px;overflow:auto}#log li{border-bottom:1px solid var(--line);padding:4px 0}#log b{color:var(--accent);font-size:18px}
+@media(max-width:800px){.wrap{grid-template-columns:minmax(0,1fr)}}
+</style>
+<div class="wrap">
+<header><h1>Гримстоун</h1><div id="status" role="status">Подключаемся…</div>
+<div class="row"><button id="zo" aria-label="Отдалить">−</button><button id="zi" aria-label="Приблизить">+</button></div></header>
+<main><div id="view"><div id="board"><img src="map.jpg" alt="Карта города Гримстоун"></div></div>
+<p class="hint">Мышью: тяните фишку. На телефоне: нажмите на фишку, потом на нужное место карты.</p></main>
+<aside>
+<section id="invite" hidden><h2>Пригласить игроков</h2><div class="row"><input id="link" readonly aria-label="Ссылка для игроков"><button id="copy">Копировать</button></div></section>
+<section id="card" hidden><h2 id="cname"></h2>
+<div class="row">Здоровье <button id="hm">−1</button><b id="hp"></b><button id="hpl">+1</button></div>
+<div class="row"><button id="desel">Снять выбор</button><button id="del">Убрать фишку</button></div></section>
+<section><h2>Новая фишка</h2>
+<form id="add" class="row"><input id="name" placeholder="Имя героя или монстра" maxlength="16" required>
+<select id="kind" aria-label="Тип"><option value="hero">Герой</option><option value="foe">Монстр</option></select>
+<input type="color" id="color" value="#2f6db5" aria-label="Цвет" style="flex:0 0 48px;height:38px;padding:2px">
+<input type="number" id="maxhp" value="10" min="1" max="999" aria-label="Здоровье" style="flex:0 0 72px">
+<button>Добавить</button></form>
+<p class="hint">Новая фишка появится на центральной площади.</p></section>
+<section><h2>Кубики</h2><input id="who" placeholder="Ваше имя" maxlength="16" aria-label="Ваше имя">
+<div class="row" id="dice"></div><ul id="log" aria-live="polite"></ul></section>
+</aside></div>
+<script src="peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), board=$('board'), KEY='grimstone';
+let tokens={}, rolls=[], sel=null, db=null, zoom=1, drag=null, armed=null;
+const els={};
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const clamp=v=>Math.max(.01,Math.min(.99,v));
+function status(t,bad){$('status').textContent=t;$('status').className=bad?'bad':''}
+function saveLocal(){try{localStorage.setItem(KEY,JSON.stringify({tokens,rolls}))}catch(e){}}
+function fail(){status('Не удалось сохранить: другие не увидят это изменение. Возможно, у вас только просмотр.',true)}
+let peer=null, host=null, conns=[];
+const params=new URLSearchParams(location.search), room=params.get('room'), isHost=!room;
+const okId=id=>typeof id==='string'&&/^[a-z0-9]{4,30}$/.test(id);
+function apply(m){
+ if(m.op==='token'&&okId(m.id)){if(m.data)tokens[m.id]=m.data;else delete tokens[m.id]}
+ if(m.op==='roll'&&m.r){rolls.unshift(m.r);rolls=rolls.slice(0,20)}}
+function broadcast(){saveLocal();for(const c of conns)if(c.open)c.send({op:'state',tokens,rolls})}
+function send(m){
+ if(isHost){broadcast();return}
+ if(host&&host.open)host.send(m);else status('Нет связи с ведущим: изменение не сохранится',true)}
+function put(id){render();send({op:'token',id,data:tokens[id]||null})}
+function render(){
+ for(const id in els) if(!tokens[id]){els[id].remove();delete els[id]}
+ for(const [id,t] of Object.entries(tokens)){
+  let e=els[id];
+  if(!e){e=els[id]=document.createElement('button');e.append('',document.createElement('span'));board.append(e);bind(e,id)}
+  e.className='tok'+(t.kind==='foe'?' foe':'')+(id===sel?' sel':'')+(t.hp<=0?' down':'');
+  e.style.background=t.color;
+  if(!drag||drag.id!==id){e.style.left=t.x*100+'%';e.style.top=t.y*100+'%'}
+  e.firstChild.textContent=(t.name[0]||'?').toUpperCase();
+  e.lastChild.textContent=t.name+' · '+t.hp;
+  e.setAttribute('aria-label',t.name+', здоровье '+t.hp)
+ }
+ const t=tokens[sel];$('card').hidden=!t;
+ if(t){$('cname').textContent=t.name;$('hp').textContent=t.hp+' / '+t.max}
+ $('log').replaceChildren(...rolls.slice(0,20).map(r=>{const li=document.createElement('li'),b=document.createElement('b');b.textContent=r.v;li.append(r.who+' · d'+r.d+': ',b);return li}))
+}
+const point=ev=>{const r=board.getBoundingClientRect();return{x:clamp((ev.clientX-r.left)/r.width),y:clamp((ev.clientY-r.top)/r.height)}};
+function bind(e,id){
+ e.addEventListener('pointerdown',ev=>{ev.preventDefault();e.setPointerCapture(ev.pointerId);drag={id,sx:ev.clientX,sy:ev.clientY,moved:false,was:sel===id}});
+ e.addEventListener('pointermove',ev=>{if(!drag||drag.id!==id)return;
+  if(Math.hypot(ev.clientX-drag.sx,ev.clientY-drag.sy)>6)drag.moved=true;
+  if(drag.moved){const p=point(ev);e.style.left=p.x*100+'%';e.style.top=p.y*100+'%'}});
+ e.addEventListener('pointerup',ev=>{if(!drag||drag.id!==id)return;const d=drag;drag=null;
+  if(d.moved&&tokens[id]){Object.assign(tokens[id],point(ev));sel=null;put(id)}
+  else{sel=d.was?null:id;render()}});
+ e.addEventListener('pointercancel',()=>{drag=null;render()});
+ e.addEventListener('click',ev=>{ev.stopPropagation();if(ev.detail===0){sel=sel===id?null:id;render()}});
+}
+board.addEventListener('click',ev=>{if(ev.target!==board||!tokens[sel])return;const id=sel;Object.assign(tokens[id],point(ev));sel=null;put(id)});
+$('add').onsubmit=ev=>{ev.preventDefault();const name=$('name').value.trim();if(!name)return;
+ const id=uid(),hp=Math.max(1,+$('maxhp').value||10),j=()=>(Math.random()-.5)*.07;
+ tokens[id]={name,kind:$('kind').value,color:$('color').value,hp,max:hp,x:.4+j(),y:.51+j()};$('name').value='';put(id)};
+const bump=n=>{const t=tokens[sel];if(t){t.hp=Math.max(0,Math.min(t.max,t.hp+n));put(sel)}};
+$('hm').onclick=()=>bump(-1);$('hpl').onclick=()=>bump(1);
+$('desel').onclick=()=>{sel=null;render()};
+$('del').onclick=()=>{if(armed!==sel){armed=sel;$('del').textContent='Точно убрать?';setTimeout(()=>{armed=null;$('del').textContent='Убрать фишку'},3000);return}
+ const id=sel;delete tokens[id];sel=armed=null;$('del').textContent='Убрать фишку';put(id)};
+for(const d of [4,6,8,10,12,20,100]){const b=document.createElement('button');b.textContent='d'+d;b.onclick=()=>{
+ const r={who:$('who').value.trim()||'Игрок',d,v:1+Math.floor(Math.random()*d),t:Date.now()};
+ rolls.unshift(r);rolls=rolls.slice(0,20);render();send({op:'roll',r})};$('dice').append(b)}
+function setZoom(z){zoom=Math.max(1,Math.min(4,z));board.style.width=zoom*100+'%'}
+$('zi').onclick=()=>setZoom(zoom+.5);$('zo').onclick=()=>setZoom(zoom-.5);
+try{$('who').value=localStorage.getItem(KEY+'-who')||''}catch(e){}
+$('who').onchange=()=>{try{localStorage.setItem(KEY+'-who',$('who').value)}catch(e){}};
+const count=()=>status('Вы ведущий. Игроков подключено: '+conns.length+'. Не закрывайте вкладку.');
+function startHost(){
+ try{const s=JSON.parse(localStorage.getItem(KEY));if(s){tokens=s.tokens||{};rolls=s.rolls||[]}}catch(e){}
+ let id;try{id=localStorage.getItem(KEY+'-room')}catch(e){}
+ if(!id){id='grim'+uid();try{localStorage.setItem(KEY+'-room',id)}catch(e){}}
+ const link=location.href.split(/[?#]/)[0]+'?room='+id;
+ $('invite').hidden=false;$('link').value=link;
+ $('copy').onclick=()=>{$('link').select();navigator.clipboard?.writeText(link).then(()=>$('copy').textContent='Скопировано',()=>{})};
+ render();
+ peer=new Peer(id,window.PEER_OPTIONS);
+ peer.on('open',count);
+ peer.on('connection',c=>{
+  c.on('open',()=>{conns.push(c);count();c.send({op:'state',tokens,rolls})});
+  c.on('data',m=>{apply(m);render();broadcast()});
+  c.on('close',()=>{conns=conns.filter(x=>x!==c);count()})});
+ peer.on('disconnected',()=>setTimeout(()=>peer.destroyed||peer.reconnect(),3000));
+ peer.on('error',e=>status(e.type==='unavailable-id'?'Игра уже открыта в другой вкладке. Закройте её и обновите страницу.':'Нет связи с сервером подключения. Обновите страницу.',true));
+}
+function join(){
+ status('Ищем ведущего…');
+ peer=new Peer(window.PEER_OPTIONS);
+ let timer=null;
+ const retry=()=>{status('Нет связи с ведущим. Пробуем снова…',true);clearTimeout(timer);timer=setTimeout(connect,4000)};
+ function connect(){
+  if(peer.destroyed)return;
+  if(peer.disconnected){peer.reconnect();return retry()}
+  if(host)host.close();
+  const c=host=peer.connect(room,{reliable:true});
+  c.on('open',()=>{if(c!==host)return;clearTimeout(timer);status('Вы в игре')});
+  c.on('data',m=>{if(m.op==='state'){tokens=m.tokens;rolls=m.rolls;render()}});
+  c.on('close',()=>{if(c===host)retry()});
+  clearTimeout(timer);timer=setTimeout(retry,10000);
+ }
+ peer.once('open',connect);
+ peer.on('error',retry);
+}
+if(!window.Peer)status('Не загрузился файл peerjs.min.js. Проверьте, что он лежит рядом с index.html.',true);
+else if(isHost)startHost();else join();
+</script>
+</html>
