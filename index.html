@@ -51,7 +51,7 @@ input{min-width:0;flex:1}#dice button{flex:1;font-weight:700}
 <section><h2>Кубики</h2><input id="who" placeholder="Ваше имя" maxlength="16" aria-label="Ваше имя">
 <div class="row" id="dice"></div><ul id="log" aria-live="polite"></ul></section>
 </aside></div>
-<script src="peerjs.min.js"></script>
+<script src="mqtt.min.js"></script>
 <script>
 const $=id=>document.getElementById(id), board=$('board'), KEY='grimstone';
 let tokens={}, rolls=[], sel=null, db=null, zoom=1, drag=null, armed=null;
@@ -61,16 +61,22 @@ const clamp=v=>Math.max(.01,Math.min(.99,v));
 function status(t,bad){$('status').textContent=t;$('status').className=bad?'bad':''}
 function saveLocal(){try{localStorage.setItem(KEY,JSON.stringify({tokens,rolls}))}catch(e){}}
 function fail(){status('Не удалось сохранить: другие не увидят это изменение. Возможно, у вас только просмотр.',true)}
-let peer=null, host=null, conns=[];
-const params=new URLSearchParams(location.search), room=params.get('room'), isHost=!room;
+const BROKERS=window.BROKERS||['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt','wss://test.mosquitto.org:8081'];
+const params=new URLSearchParams(location.search), isHost=!params.get('room');
+let room=params.get('room'), links=[], seen=new Set(), players={}, seq=0, heard=0;
+const me=Math.random().toString(36).slice(2,10);
 const okId=id=>typeof id==='string'&&/^[a-z0-9]{4,30}$/.test(id);
 function apply(m){
  if(m.op==='token'&&okId(m.id)){if(m.data)tokens[m.id]=m.data;else delete tokens[m.id]}
  if(m.op==='roll'&&m.r){rolls.unshift(m.r);rolls=rolls.slice(0,20)}}
-function broadcast(){saveLocal();for(const c of conns)if(c.open)c.send({op:'state',tokens,rolls})}
+const topic=k=>'grimstone/'+room+'/'+k;
+const online=()=>links.some(c=>c.connected);
+function publish(k,m){const text=JSON.stringify(m);for(const c of links)if(c.connected)c.publish(topic(k),text)}
+function broadcast(){saveLocal();seq=Math.max(seq+1,Date.now());publish('state',{seq,tokens,rolls})}
 function send(m){
  if(isHost){broadcast();return}
- if(host&&host.open)host.send(m);else status('Нет связи с ведущим: изменение не сохранится',true)}
+ if(online()&&Date.now()-heard<12000)publish('op',{...m,mid:me+uid()});
+ else status('Нет связи с ведущим: изменение не сохранится',true)}
 function put(id){render();send({op:'token',id,data:tokens[id]||null})}
 function render(){
  for(const id in els) if(!tokens[id]){els[id].remove();delete els[id]}
@@ -116,43 +122,41 @@ function setZoom(z){zoom=Math.max(1,Math.min(4,z));board.style.width=zoom*100+'%
 $('zi').onclick=()=>setZoom(zoom+.5);$('zo').onclick=()=>setZoom(zoom-.5);
 try{$('who').value=localStorage.getItem(KEY+'-who')||''}catch(e){}
 $('who').onchange=()=>{try{localStorage.setItem(KEY+'-who',$('who').value)}catch(e){}};
-const count=()=>status('Вы ведущий. Игроков подключено: '+conns.length+'. Не закрывайте вкладку.');
+function connect(kind,onMessage){
+ links=BROKERS.map(url=>{const c=mqtt.connect(url,{connectTimeout:8000,reconnectPeriod:4000});
+  c.on('connect',()=>{c.subscribe(topic(kind),()=>tick())});
+  c.on('message',(t,data)=>{try{onMessage(JSON.parse(data))}catch(e){}});
+  c.on('error',()=>{});return c});
+}
+const started=Date.now();
+function tick(){
+ if(!online()){status(Date.now()-started>10000?'Не удаётся связаться с серверами. Включите или выключите VPN и обновите страницу.':'Подключаемся…',Date.now()-started>10000);return}
+ if(isHost){
+  for(const p in players)if(Date.now()-players[p]>15000)delete players[p];
+  status('Вы ведущий. Игроков подключено: '+Object.keys(players).length+'. Не закрывайте вкладку.')
+ }else{
+  publish('op',{op:'hello',from:me,mid:me+uid()});
+  if(Date.now()-heard<12000)status('Вы в игре');else status('Ждём ведущего… Его вкладка должна быть открыта.',Date.now()-started>10000)
+ }}
 function startHost(){
  try{const s=JSON.parse(localStorage.getItem(KEY));if(s){tokens=s.tokens||{};rolls=s.rolls||[]}}catch(e){}
- let id;try{id=localStorage.getItem(KEY+'-room')}catch(e){}
- if(!id){id='grim'+uid();try{localStorage.setItem(KEY+'-room',id)}catch(e){}}
- const link=location.href.split(/[?#]/)[0]+'?room='+id;
+ try{room=localStorage.getItem(KEY+'-room')}catch(e){}
+ if(!room){room='grim'+uid();try{localStorage.setItem(KEY+'-room',room)}catch(e){}}
+ const link=location.href.split(/[?#]/)[0]+'?room='+room;
  $('invite').hidden=false;$('link').value=link;
  $('copy').onclick=()=>{$('link').select();navigator.clipboard?.writeText(link).then(()=>$('copy').textContent='Скопировано',()=>{})};
  render();
- peer=new Peer(id,window.PEER_OPTIONS);
- peer.on('open',count);
- peer.on('connection',c=>{
-  c.on('open',()=>{conns.push(c);count();c.send({op:'state',tokens,rolls})});
-  c.on('data',m=>{apply(m);render();broadcast()});
-  c.on('close',()=>{conns=conns.filter(x=>x!==c);count()})});
- peer.on('disconnected',()=>setTimeout(()=>peer.destroyed||peer.reconnect(),3000));
- peer.on('error',e=>status(e.type==='unavailable-id'?'Игра уже открыта в другой вкладке. Закройте её и обновите страницу.':'Нет связи с сервером подключения. Обновите страницу.',true));
+ connect('op',m=>{
+  if(seen.has(m.mid))return;seen.add(m.mid);
+  if(m.op==='hello'){const fresh=!players[m.from];players[m.from]=Date.now();if(fresh){broadcast();tick()}return}
+  apply(m);render();broadcast()});
+ setInterval(()=>{tick();broadcast()},5000);
 }
 function join(){
- status('Ищем ведущего…');
- peer=new Peer(window.PEER_OPTIONS);
- let timer=null;
- const retry=()=>{status('Нет связи с ведущим. Пробуем снова…',true);clearTimeout(timer);timer=setTimeout(connect,4000)};
- function connect(){
-  if(peer.destroyed)return;
-  if(peer.disconnected){peer.reconnect();return retry()}
-  if(host)host.close();
-  const c=host=peer.connect(room,{reliable:true});
-  c.on('open',()=>{if(c!==host)return;clearTimeout(timer);status('Вы в игре')});
-  c.on('data',m=>{if(m.op==='state'){tokens=m.tokens;rolls=m.rolls;render()}});
-  c.on('close',()=>{if(c===host)retry()});
-  clearTimeout(timer);timer=setTimeout(retry,10000);
- }
- peer.once('open',connect);
- peer.on('error',retry);
+ connect('state',m=>{if(m.seq<seq)return;seq=m.seq;const fresh=Date.now()-heard>=12000;heard=Date.now();tokens=m.tokens;rolls=m.rolls;render();if(fresh)status('Вы в игре')});
+ setInterval(tick,5000);
 }
-if(!window.Peer)status('Не загрузился файл peerjs.min.js. Проверьте, что он лежит рядом с index.html.',true);
-else if(isHost)startHost();else join();
+if(!window.mqtt)status('Не загрузился файл mqtt.min.js. Проверьте, что он лежит рядом с index.html.',true);
+else{if(isHost)startHost();else join();setTimeout(tick,11000)}
 </script>
 </html>
