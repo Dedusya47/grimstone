@@ -39,16 +39,20 @@ input{min-width:0;flex:1}#dice button{flex:1;font-weight:700}
 .tok.art::before{content:"";position:absolute;left:5%;right:5%;bottom:-4px;height:12px;border-radius:50%;border:2px solid var(--ring);background:#0005}
 .tok.art.sel{outline:0;--ring:var(--accent)!important}.tok.art.sel img{filter:drop-shadow(0 0 3px var(--accent)) drop-shadow(0 0 3px var(--accent))}
 .tok.art span{margin-top:8px}.tok.art.down img{filter:grayscale(1) brightness(.5)}
+main{display:flex;flex-direction:column;gap:6px}#worlds button[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}
+#fate{text-align:center;font:700 28px Alegreya,Georgia,serif;padding:8px;border-radius:6px;background:#fff3d0;color:#6b4a0c}
+#fate.hell{background:#3a0d08;color:#ffb347}
 </style>
 <div class="wrap">
 <header><h1>Гримстоун</h1><div id="status" role="status">Подключаемся…</div>
 <div class="row"><button id="zo" aria-label="Отдалить">−</button><button id="zi" aria-label="Приблизить">+</button></div></header>
-<main><div id="view"><div id="board"><img src="map.jpg" alt="Карта города Гримстоун"></div></div>
+<main><div id="worlds" class="row" hidden><span>Показать мне:</span><button data-w="town">Город</button><button data-w="heaven">Рай</button><button data-w="hell">Ад</button></div><div id="view"><div id="fate" role="status" hidden></div><div id="board"><img src="map.jpg" alt="Карта города Гримстоун"></div></div>
 <p class="hint">Мышью: тяните фишку. На телефоне: нажмите на фишку, потом на нужное место карты.</p><p class="hint" id="servers"></p></main>
 <aside>
 <section id="invite" hidden><h2>Пригласить игроков</h2><div class="row"><input id="link" readonly aria-label="Ссылка для игроков"><button id="copy">Копировать</button></div></section>
 <section id="card" hidden><h2 id="cname"></h2>
 <div class="row" id="hprow">Здоровье <button id="hm">−1</button><b id="hp"></b><button id="hpl">+1</button></div>
+<div class="row" id="send">Отправить: <button data-to="heaven">В Рай</button><button data-to="hell">В Ад</button><button data-to="town">В город</button></div>
 <div class="row"><button id="desel">Снять выбор</button><button id="look">Другой вид</button><button id="del">Убрать фишку</button></div></section>
 <section><h2>Выберите персонажа</h2><div class="row"><input id="who" placeholder="Ваше имя" maxlength="16" aria-label="Ваше имя"></div><div id="heroes" class="pick"></div>
 <p class="hint">Впишите своё имя, потом нажмите на персонажа. Повторный выбор меняет вашу фишку.</p></section>
@@ -95,11 +99,11 @@ function chooseHero(k){
  let id;try{id=localStorage.getItem(mineKey())}catch(e){}
  const name=$('who').value.trim().slice(0,16)||SP[k].n, old=tokens[id];
  if(old){Object.assign(old,{sprite:k,v:0,name})}
- else{id=uid();tokens[id]={name,sprite:k,v:0,kind:'hero',color:'#2f6db5',hp:SP[k].hp,max:SP[k].hp,...spot()};try{localStorage.setItem(mineKey(),id)}catch(e){}}
+ else{id=uid();tokens[id]={name,sprite:k,v:0,kind:'hero',map:shown,color:'#2f6db5',hp:SP[k].hp,max:SP[k].hp,...spot()};try{localStorage.setItem(mineKey(),id)}catch(e){}}
  put(id)}
 function spawnMob(k){
  const s=SP[k], same=Object.values(tokens).filter(t=>t.sprite===k).length, id=uid();
- tokens[id]={name:s.n+(same?' '+(same+1):''),sprite:k,v:Math.floor(Math.random()*s.v.length),kind:s.g==='n'?'npc':'foe',color:'#8a2f22',hp:s.hp,max:s.hp,...spot()};
+ tokens[id]={name:s.n+(same?' '+(same+1):''),sprite:k,v:Math.floor(Math.random()*s.v.length),kind:s.g==='n'?'npc':'foe',map:shown,color:'#8a2f22',hp:s.hp,max:s.hp,...spot()};
  put(id)}
 function buildPickers(){
  for(const [k,s] of Object.entries(SP)){
@@ -107,9 +111,21 @@ function buildPickers(){
   img.src=s.v[0][0];img.alt='';b.append(img,s.n);b.onclick=()=>s.g==='h'?chooseHero(k):spawnMob(k);
   $(s.g==='h'?'heroes':s.g==='n'?'npcs':'mobs').append(b)}
  $('spawn').hidden=!isHost}
+const MAPS={town:['map.jpg','Карта города Гримстоун'],heaven:['heaven.jpg','Рай'],hell:['hell.jpg','Ад']};
+let hostView='town', shown='town';
+const worldOf=t=>Object.hasOwn(MAPS,t.map)?t.map:'town';
+function myWorld(){let id;try{id=localStorage.getItem(mineKey())}catch(e){}return tokens[id]?worldOf(tokens[id]):'town'}
+function showWorld(){
+ const w=isHost?hostView:myWorld(), img=board.querySelector('img:not(.tok img)');
+ if(w!==shown){shown=w;sel=null;img.src=MAPS[w][0];img.alt=MAPS[w][1];$('view').scrollTo(0,0)}
+ $('worlds').hidden=!isHost;
+ for(const b of $('worlds').querySelectorAll('button'))b.setAttribute('aria-pressed',b.dataset.w===w);
+ const f=$('fate');f.hidden=isHost||w==='town';f.className=w;f.textContent=f.hidden?'':'Вы попали в '+MAPS[w][1]}
 function render(){
- for(const id in els) if(!tokens[id]){els[id].remove();delete els[id]}
+ showWorld();
+ for(const id in els) if(!tokens[id]||worldOf(tokens[id])!==shown){els[id].remove();delete els[id]}
  for(const [id,t] of Object.entries(tokens)){
+  if(worldOf(t)!==shown)continue;
   let e=els[id];
   if(!e){e=els[id]=document.createElement('button');e.append(document.createElement('i'),document.createElement('span'));board.append(e);bind(e,id)}
   e.className='tok'+(t.kind==='foe'?' foe':'')+(id===sel?' sel':'')+(t.hp<=0?' down':'');
@@ -125,7 +141,7 @@ function render(){
   e.lastChild.textContent=isHost||!isMob(t)?t.name+' · '+t.hp:t.name;
   e.setAttribute('aria-label',t.name)
  }
- const t=tokens[sel];$('card').hidden=!t;
+ const t=tokens[sel];$('card').hidden=!t;$('send').hidden=!(isHost&&t&&!isMob(t));
  if(t){$('cname').textContent=t.name;$('hp').textContent=t.hp+' / '+t.max;
   const mine=isHost||!isMob(t);$('hprow').hidden=$('del').hidden=!mine;$('look').hidden=!(mine&&art(t)&&SP[t.sprite].v.length>1)}
  $('log').replaceChildren(...rolls.slice(0,20).map(r=>{const li=document.createElement('li'),b=document.createElement('b');b.textContent=r.v;li.append(r.who+' · d'+r.d+': ',b);return li}))
@@ -143,6 +159,9 @@ function bind(e,id){
  e.addEventListener('click',ev=>{ev.stopPropagation();if(ev.detail===0){sel=sel===id?null:id;render()}});
 }
 board.addEventListener('click',ev=>{if(ev.target!==board||!tokens[sel])return;const id=sel;Object.assign(tokens[id],point(ev));sel=null;put(id)});
+for(const b of $('worlds').querySelectorAll('button'))b.onclick=()=>{hostView=b.dataset.w;render()};
+for(const b of $('send').querySelectorAll('button'))b.onclick=()=>{const t=tokens[sel];if(!t)return;const id=sel;
+ Object.assign(t,{map:b.dataset.to,x:.5+(Math.random()-.5)*.2,y:.82+(Math.random()-.5)*.06});sel=null;put(id)};
 $('look').onclick=()=>{const t=tokens[sel];if(t){t.v=(t.v|0)+1;put(sel)}};
 const bump=n=>{const t=tokens[sel];if(t){t.hp=Math.max(0,Math.min(t.max,t.hp+n));put(sel)}};
 $('hm').onclick=()=>bump(-1);$('hpl').onclick=()=>bump(1);
