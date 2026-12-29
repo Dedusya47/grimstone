@@ -35,7 +35,7 @@ input{min-width:0;flex:1}#dice button{flex:1;font-weight:700}
 <header><h1>Гримстоун</h1><div id="status" role="status">Подключаемся…</div>
 <div class="row"><button id="zo" aria-label="Отдалить">−</button><button id="zi" aria-label="Приблизить">+</button></div></header>
 <main><div id="view"><div id="board"><img src="map.jpg" alt="Карта города Гримстоун"></div></div>
-<p class="hint">Мышью: тяните фишку. На телефоне: нажмите на фишку, потом на нужное место карты.</p></main>
+<p class="hint">Мышью: тяните фишку. На телефоне: нажмите на фишку, потом на нужное место карты.</p><p class="hint" id="servers"></p></main>
 <aside>
 <section id="invite" hidden><h2>Пригласить игроков</h2><div class="row"><input id="link" readonly aria-label="Ссылка для игроков"><button id="copy">Копировать</button></div></section>
 <section id="card" hidden><h2 id="cname"></h2>
@@ -61,7 +61,7 @@ const clamp=v=>Math.max(.01,Math.min(.99,v));
 function status(t,bad){$('status').textContent=t;$('status').className=bad?'bad':''}
 function saveLocal(){try{localStorage.setItem(KEY,JSON.stringify({tokens,rolls}))}catch(e){}}
 function fail(){status('Не удалось сохранить: другие не увидят это изменение. Возможно, у вас только просмотр.',true)}
-const BROKERS=window.BROKERS||['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt','wss://test.mosquitto.org:8081'];
+const BROKERS=window.BROKERS||['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt','wss://test.mosquitto.org:8081','wss://mqtt.eclipseprojects.io/mqtt'];
 const params=new URLSearchParams(location.search), isHost=!params.get('room');
 let room=params.get('room'), links=[], seen=new Set(), players={}, seq=0, heard=0;
 const me=Math.random().toString(36).slice(2,10);
@@ -126,10 +126,11 @@ function connect(kind,onMessage){
  links=BROKERS.map(url=>{const c=mqtt.connect(url,{connectTimeout:8000,reconnectPeriod:4000});
   c.on('connect',()=>{c.subscribe(topic(kind),()=>tick())});
   c.on('message',(t,data)=>{try{onMessage(JSON.parse(data))}catch(e){}});
-  c.on('error',()=>{});return c});
+  c.on('error',()=>{});c.on('close',()=>tick());return c});
 }
 const started=Date.now();
 function tick(){
+ $('servers').textContent='Серверы: '+links.map((c,i)=>new URL(BROKERS[i]).hostname+(c.connected?' ✓':' ✗')).join(' · ');
  if(!online()){status(Date.now()-started>10000?'Не удаётся связаться с серверами. Включите или выключите VPN и обновите страницу.':'Подключаемся…',Date.now()-started>10000);return}
  if(isHost){
   for(const p in players)if(Date.now()-players[p]>15000)delete players[p];
