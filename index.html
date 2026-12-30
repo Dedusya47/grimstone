@@ -42,11 +42,21 @@ input{min-width:0;flex:1}#dice button{flex:1;font-weight:700}
 main{display:flex;flex-direction:column;gap:6px}#worlds button[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}
 #fate{text-align:center;font:700 28px Alegreya,Georgia,serif;padding:8px;border-radius:6px;background:#fff3d0;color:#6b4a0c}
 #fate.hell{background:#3a0d08;color:#ffb347}
+#editor{display:flex;flex-direction:column;gap:6px}[hidden]{display:none!important}
+#editor button[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}#stamps button{font-size:20px;padding:4px 8px}
+#draw{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden}#draw.on{pointer-events:auto;touch-action:none;z-index:2500;cursor:crosshair}
+#fate.loc{background:var(--panel);color:var(--fg)}
 </style>
 <div class="wrap">
 <header><h1>Гримстоун</h1><div id="status" role="status">Подключаемся…</div>
 <div class="row"><button id="zo" aria-label="Отдалить">−</button><button id="zi" aria-label="Приблизить">+</button></div></header>
-<main><div id="worlds" class="row" hidden><span>Показать мне:</span><button data-w="town">Город</button><button data-w="heaven">Рай</button><button data-w="hell">Ад</button></div><div id="view"><div id="fate" role="status" hidden></div><div id="board"><img src="map.jpg" alt="Карта города Гримстоун"></div></div>
+<main><div id="worlds" class="row" hidden><span>Показать мне:</span><button data-w="town">Город</button><button data-w="heaven">Рай</button><button data-w="hell">Ад</button><button data-w="loc">Локация</button></div>
+<div id="editor" hidden>
+<div class="row"><input id="lname" placeholder="Название локации" maxlength="30" aria-label="Название локации"><button id="live"></button></div>
+<div class="row">Фон: <span id="bgs" class="row"></span><button id="upload">Своя картинка</button><input type="file" id="file" accept="image/*" hidden></div>
+<div class="row" id="tools"><button data-t="move">Двигать фишки</button><button data-t="#1d1712">Стена</button><button data-t="#2f6fae">Вода</button><button data-t="#a52a1f">Кровь</button></div>
+<div class="row" id="stamps"></div>
+<div class="row"><button id="undo">Отменить</button><button id="wipe">Стереть всё</button></div></div><div id="view"><div id="fate" role="status" hidden></div><div id="board"><svg id="draw" preserveAspectRatio="none" aria-hidden="true"></svg><img src="map.jpg" alt="Карта города Гримстоун"></div></div>
 <p class="hint">Мышью: тяните фишку. На телефоне: нажмите на фишку, потом на нужное место карты.</p><p class="hint" id="servers"></p></main>
 <aside>
 <section id="invite" hidden><h2>Пригласить игроков</h2><div class="row"><input id="link" readonly aria-label="Ссылка для игроков"><button id="copy">Копировать</button></div></section>
@@ -70,7 +80,8 @@ const els={};
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const clamp=v=>Math.max(.01,Math.min(.99,v));
 function status(t,bad){$('status').textContent=t;$('status').className=bad?'bad':''}
-function saveLocal(){try{localStorage.setItem(KEY,JSON.stringify({tokens,rolls}))}catch(e){}}
+let scene={live:false,name:'',bg:'stone',ops:[]}, pic={id:'',data:''}, tool='move', stroke=null, timer=null, wipeArmed=false;
+function saveLocal(){try{localStorage.setItem(KEY,JSON.stringify({tokens,rolls,scene}))}catch(e){}}
 function fail(){status('Не удалось сохранить: другие не увидят это изменение. Возможно, у вас только просмотр.',true)}
 const BROKERS=window.BROKERS||['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt','wss://test.mosquitto.org:8081','wss://mqtt.eclipseprojects.io/mqtt'];
 const params=new URLSearchParams(location.search), isHost=!params.get('room');
@@ -82,8 +93,9 @@ function apply(m){
  if(m.op==='roll'&&m.r){rolls.unshift(m.r);rolls=rolls.slice(0,20)}}
 const topic=k=>'grimstone/'+room+'/'+k;
 const online=()=>links.some(c=>c.connected);
-function publish(k,m){const text=JSON.stringify(m);for(const c of links)if(c.connected)c.publish(topic(k),text)}
-function broadcast(){saveLocal();seq=Math.max(seq+1,Date.now());publish('state',{seq,tokens,rolls})}
+function publish(k,m,retain){const text=JSON.stringify(m);for(const c of links)if(c.connected)c.publish(topic(k),text,{retain:!!retain})}
+const sendPic=()=>{if(pic.data)publish('img',pic,true)};
+function broadcast(){saveLocal();seq=Math.max(seq+1,Date.now());publish('state',{seq,tokens,rolls,scene})}
 function send(m){
  if(isHost){broadcast();return}
  if(online()&&Date.now()-heard<12000)publish('op',{...m,mid:me+uid()});
@@ -111,18 +123,46 @@ function buildPickers(){
   img.src=s.v[0][0];img.alt='';b.append(img,s.n);b.onclick=()=>s.g==='h'?chooseHero(k):spawnMob(k);
   $(s.g==='h'?'heroes':s.g==='n'?'npcs':'mobs').append(b)}
  $('spawn').hidden=!isHost}
-const MAPS={town:['map.jpg','Карта города Гримстоун'],heaven:['heaven.jpg','Рай'],hell:['hell.jpg','Ад']};
+const MAPS={town:['map.jpg','Карта города Гримстоун'],heaven:['heaven.jpg','Рай'],hell:['hell.jpg','Ад'],loc:['','Локация']};
+const tile=(base,body,size=200)=>'data:image/svg+xml,'+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="1000"><defs><pattern id="p" width="${size}" height="${size}" patternUnits="userSpaceOnUse"><rect width="${size}" height="${size}" fill="${base}"/>${body}</pattern></defs><rect width="1400" height="1000" fill="url(#p)"/></svg>`);
+const BG={stone:['Камень',tile('#77736b','<g fill="none" stroke="#4b4842" stroke-width="5"><path d="M0 0H200M0 100H200M60 0V100M160 100V200"/></g><path d="M90 30l20 18-6 22M20 150l30 8" stroke="#5c5850" stroke-width="2" fill="none"/>')],
+ wood:['Дом',tile('#8a6038','<g stroke="#4f321a" stroke-width="4" fill="none"><path d="M0 0H200M0 50H200M0 100H200M0 150H200M40 0V50M130 50V100M70 100V150M170 150V200"/></g><path d="M50 25h60M140 75h40M10 125h50M80 175h60" stroke="#a5774a" stroke-width="3"/>')],
+ forest:['Лес',tile('#46583a','<g fill="#2c3d27"><circle cx="35" cy="40" r="26"/><circle cx="150" cy="70" r="20"/><circle cx="80" cy="155" r="30"/></g><g stroke="#6d8154" stroke-width="3"><path d="M100 30l4-14M110 32l8-10M170 160l3-13M20 110l6-12"/></g>')],
+ cave:['Пещера',tile('#3b342e','<g fill="#2a2420"><path d="M20 30l40-12 22 30-30 22zM120 110l48 6 8 38-42 14z"/></g><g fill="#564c43"><circle cx="140" cy="40" r="9"/><circle cx="50" cy="150" r="13"/></g>')],
+ paper:['Пергамент',tile('#d9c59a','<g fill="#c4ad7e"><circle cx="40" cy="60" r="2"/><circle cx="150" cy="30" r="3"/><circle cx="110" cy="160" r="2"/></g>')]};
+const STAMPS=['🚪','🪟','🪜','🪑','🛏️','🕯️','📦','💰','🔑','📖','🔥','🌲','🪨','🕸️','⚰️','🪦','💀','🩸','⛲','❓'];
+const bgSrc=()=>scene.bg==='pic'?(pic.id===scene.picId&&pic.data.startsWith('data:image/')?pic.data:BG.paper[1]):(BG[scene.bg]||BG.stone)[1];
+const SVG='http://www.w3.org/2000/svg';
+function drawScene(){
+ const svg=$('draw'), img=board.querySelector('#draw ~ img:not(.tok img)');
+ svg.classList.toggle('on',isHost&&shown==='loc'&&tool!=='move');
+ if(shown!=='loc'){svg.replaceChildren();return}
+ const H=img.naturalWidth?Math.round(1000*img.naturalHeight/img.naturalWidth):714;
+ svg.setAttribute('viewBox','0 0 1000 '+H);
+ svg.replaceChildren(...[...scene.ops,...(stroke?[stroke]:[])].map(o=>{
+  if(o[0]==='s'){const p=document.createElementNS(SVG,'polyline'),pts=[];for(let i=0;i<o[2].length;i+=2)pts.push(o[2][i]*1000+','+o[2][i+1]*H);
+   if(pts.length===1)pts.push(pts[0]);
+   for(const [k,v] of [['points',pts.join(' ')],['fill','none'],['stroke',o[1]],['stroke-width',14],['stroke-linecap','round'],['stroke-linejoin','round']])p.setAttribute(k,v);return p}
+  const t=document.createElementNS(SVG,'text');t.textContent=o[1];
+  for(const [k,v] of [['x',o[2]*1000],['y',o[3]*H],['font-size',46],['text-anchor','middle'],['dominant-baseline','central']])t.setAttribute(k,v);return t}))}
 let hostView='town', shown='town';
 const worldOf=t=>Object.hasOwn(MAPS,t.map)?t.map:'town';
-function myWorld(){let id;try{id=localStorage.getItem(mineKey())}catch(e){}return tokens[id]?worldOf(tokens[id]):'town'}
+function myWorld(){let id;try{id=localStorage.getItem(mineKey())}catch(e){}const w=tokens[id]?worldOf(tokens[id]):scene.live?'loc':'town';return w==='loc'&&!scene.live?'town':w}
 function showWorld(){
  const w=isHost?hostView:myWorld(), img=board.querySelector('img:not(.tok img)');
- if(w!==shown){shown=w;sel=null;img.src=MAPS[w][0];img.alt=MAPS[w][1];$('view').scrollTo(0,0)}
+ const src=w==='loc'?bgSrc():MAPS[w][0], title=w==='loc'&&scene.name?scene.name:MAPS[w][1];
+ if(w!==shown){shown=w;sel=null;stroke=null;$('view').scrollTo(0,0)}
+ if(img.getAttribute('src')!==src)img.src=src;img.alt=title;
+ $('editor').hidden=!(isHost&&w==='loc');
+ $('live').textContent=scene.live?'Вернуть всех в город':'Показать игрокам';$('live').setAttribute('aria-pressed',scene.live);
+ if(document.activeElement!==$('lname'))$('lname').value=scene.name;
+ for(const b of $('editor').querySelectorAll('[data-t]'))b.setAttribute('aria-pressed',b.dataset.t===tool);
+ for(const b of $('bgs').children)b.setAttribute('aria-pressed',b.dataset.bg===scene.bg);
  $('worlds').hidden=!isHost;
  for(const b of $('worlds').querySelectorAll('button'))b.setAttribute('aria-pressed',b.dataset.w===w);
- const f=$('fate');f.hidden=isHost||w==='town';f.className=w;f.textContent=f.hidden?'':'Вы попали в '+MAPS[w][1]}
+ const f=$('fate');f.hidden=isHost||w==='town';f.className=w;f.textContent=f.hidden?'':w==='loc'?(scene.name||'Новая локация'):'Вы попали в '+MAPS[w][1]}
 function render(){
- showWorld();
+ showWorld();drawScene();
  for(const id in els) if(!tokens[id]||worldOf(tokens[id])!==shown){els[id].remove();delete els[id]}
  for(const [id,t] of Object.entries(tokens)){
   if(worldOf(t)!==shown)continue;
@@ -162,6 +202,35 @@ board.addEventListener('click',ev=>{if(ev.target!==board||!tokens[sel])return;co
 for(const b of $('worlds').querySelectorAll('button'))b.onclick=()=>{hostView=b.dataset.w;render()};
 for(const b of $('send').querySelectorAll('button'))b.onclick=()=>{const t=tokens[sel];if(!t)return;const id=sel;
  Object.assign(t,{map:b.dataset.to,x:.5+(Math.random()-.5)*.2,y:.82+(Math.random()-.5)*.06});sel=null;put(id)};
+function changed(){render();if(!timer)timer=setTimeout(()=>{timer=null;broadcast()},200)}
+board.querySelector('#draw ~ img').addEventListener('load',drawScene);
+$('live').onclick=()=>{scene.live=!scene.live;
+ for(const t of Object.values(tokens)){if(isMob(t))continue;
+  if(scene.live&&worldOf(t)==='town'){t.town=[t.x,t.y];Object.assign(t,{map:'loc',x:.5+(Math.random()-.5)*.3,y:.88+(Math.random()-.5)*.05})}
+  else if(!scene.live&&worldOf(t)==='loc'){const p=t.town||[.5,.5];Object.assign(t,{map:'town',x:p[0],y:p[1]})}}
+ if(scene.live)sendPic();changed()};
+$('lname').oninput=()=>{scene.name=$('lname').value;changed()};
+for(const [k,b] of Object.entries(BG)){const e=document.createElement('button');e.textContent=b[0];e.dataset.bg=k;e.onclick=()=>{scene.bg=k;changed()};$('bgs').append(e)}
+$('upload').onclick=()=>$('file').click();
+$('file').onchange=async()=>{const f=$('file').files[0];$('file').value='';if(!f)return;
+ try{const im=await createImageBitmap(f),c=document.createElement('canvas');let w=Math.min(1400,im.width),q=.75,data;
+  do{c.width=w;c.height=Math.round(im.height*w/im.width);const x=c.getContext('2d');x.fillStyle='#000';x.fillRect(0,0,c.width,c.height);x.drawImage(im,0,0,c.width,c.height);data=c.toDataURL('image/jpeg',q);w=Math.round(w*.85);q=Math.max(.5,q-.05)}while(data.length>180000);
+  pic={id:uid(),data};try{localStorage.setItem(KEY+'-pic',JSON.stringify(pic))}catch(e){}
+  scene.bg='pic';scene.picId=pic.id;sendPic();changed()}
+ catch(e){status('Не получилось открыть картинку. Попробуйте JPG или PNG.',true)}};
+for(const b of $('tools').children)b.onclick=()=>{tool=b.dataset.t;sel=null;render()};
+for(const m of STAMPS){const b=document.createElement('button');b.textContent=m;b.dataset.t=m;b.onclick=()=>{tool=m;sel=null;render()};$('stamps').append(b)}
+$('undo').onclick=()=>{scene.ops.pop();changed()};
+$('wipe').onclick=()=>{if(!wipeArmed){wipeArmed=true;$('wipe').textContent='Точно стереть?';setTimeout(()=>{wipeArmed=false;$('wipe').textContent='Стереть всё'},3000);return}
+ wipeArmed=false;$('wipe').textContent='Стереть всё';scene.ops=[];changed()};
+const r3=p=>[Math.round(p.x*1000)/1000,Math.round(p.y*1000)/1000];
+const room4=()=>{if(JSON.stringify(scene.ops).length<60000)return true;status('Рисунок слишком большой. Отмените или сотрите часть.',true);return false};
+$('draw').addEventListener('pointerdown',ev=>{ev.preventDefault();if(stroke||!room4())return;
+ if(!tool.startsWith('#')){scene.ops.push(['e',tool,...r3(point(ev))]);changed();return}
+ $('draw').setPointerCapture(ev.pointerId);stroke=['s',tool,r3(point(ev))];drawScene()});
+$('draw').addEventListener('pointermove',ev=>{if(!stroke)return;const p=r3(point(ev)),a=stroke[2];
+ if(a.length<600&&Math.hypot(p[0]-a[a.length-2],p[1]-a[a.length-1])>.006){a.push(...p);drawScene()}});
+for(const n of ['pointerup','pointercancel'])$('draw').addEventListener(n,()=>{if(!stroke)return;scene.ops.push(stroke);stroke=null;changed()});
 $('look').onclick=()=>{const t=tokens[sel];if(t){t.v=(t.v|0)+1;put(sel)}};
 const bump=n=>{const t=tokens[sel];if(t){t.hp=Math.max(0,Math.min(t.max,t.hp+n));put(sel)}};
 $('hm').onclick=()=>bump(-1);$('hpl').onclick=()=>bump(1);
@@ -177,8 +246,9 @@ try{$('who').value=localStorage.getItem(KEY+'-who')||''}catch(e){}
 $('who').onchange=()=>{try{localStorage.setItem(KEY+'-who',$('who').value)}catch(e){}};
 function connect(kind,onMessage){
  links=BROKERS.map(url=>{const c=mqtt.connect(url,{connectTimeout:8000,reconnectPeriod:4000});
-  c.on('connect',()=>{c.subscribe(topic(kind),()=>tick())});
-  c.on('message',(t,data)=>{try{onMessage(JSON.parse(data))}catch(e){}});
+  c.on('connect',()=>{c.subscribe(isHost?[topic(kind)]:[topic(kind),topic('img')],()=>{if(isHost)sendPic();tick()})});
+  c.on('message',(t,data)=>{try{const m=JSON.parse(data);
+   if(t===topic('img')){if(typeof m.data==='string'&&m.data.startsWith('data:image/jpeg')){pic=m;render()}}else onMessage(m)}catch(e){}});
   c.on('error',()=>{});c.on('close',()=>tick());return c});
 }
 const started=Date.now();
@@ -193,7 +263,8 @@ function tick(){
   if(Date.now()-heard<12000)status('Вы в игре');else status('Ждём ведущего… Его вкладка должна быть открыта.',Date.now()-started>10000)
  }}
 function startHost(){
- try{const s=JSON.parse(localStorage.getItem(KEY));if(s){tokens=s.tokens||{};rolls=s.rolls||[]}}catch(e){}
+ try{const s=JSON.parse(localStorage.getItem(KEY));if(s){tokens=s.tokens||{};rolls=s.rolls||[];if(s.scene)scene=s.scene}}catch(e){}
+ try{pic=JSON.parse(localStorage.getItem(KEY+'-pic'))||pic}catch(e){}
  try{room=localStorage.getItem(KEY+'-room')}catch(e){}
  if(!room){room='grim'+uid();try{localStorage.setItem(KEY+'-room',room)}catch(e){}}
  const link=location.href.split(/[?#]/)[0]+'?room='+room;
@@ -202,12 +273,12 @@ function startHost(){
  render();
  connect('op',m=>{
   if(seen.has(m.mid))return;seen.add(m.mid);
-  if(m.op==='hello'){const fresh=!players[m.from];players[m.from]=Date.now();broadcast();if(fresh)tick();return}
+  if(m.op==='hello'){const fresh=!players[m.from];players[m.from]=Date.now();broadcast();if(fresh){sendPic();tick()}return}
   apply(m);render();broadcast()});
  setInterval(()=>{tick();broadcast()},5000);
 }
 function join(){
- connect('state',m=>{if(m.seq<seq)return;seq=m.seq;const fresh=Date.now()-heard>=12000;heard=Date.now();tokens=m.tokens;rolls=m.rolls;render();if(fresh)status('Вы в игре')});
+ connect('state',m=>{if(m.seq<seq)return;seq=m.seq;const fresh=Date.now()-heard>=12000;heard=Date.now();tokens=m.tokens;rolls=m.rolls;if(m.scene)scene=m.scene;render();if(fresh)status('Вы в игре')});
  setInterval(tick,5000);
 }
 buildPickers();
